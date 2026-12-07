@@ -114,8 +114,9 @@ type tokenVisitor struct {
 	start, end     token.Pos // range of interest
 
 	// working state
-	stack  []ast.Node     // path from root of the syntax tree
-	tokens []semtok.Token // computed sequence of semantic tokens
+	stack      []ast.Node            // path from root of the syntax tree
+	tokens     []semtok.Token        // computed sequence of semantic tokens
+	funcScopes map[*types.Scope]bool // scopes of function signatures, built on first use
 }
 
 func (tv *tokenVisitor) visit() {
@@ -585,6 +586,7 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 		return semtok.TokFunction, mods
 
 	case *types.Func:
+		mods = appendExported(mods, obj)
 		if obj.Signature().Recv() != nil {
 			return semtok.TokMethod, mods
 		} else {
@@ -595,20 +597,34 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 		if is[*types.TypeParam](types.Unalias(obj.Type())) {
 			return semtok.TokTypeParam, mods
 		}
+		if isPackageLevel(obj) {
+			mods = appendExported(mods, obj)
+		}
 		return semtok.TokType, mods
 
 	case *types.Const:
 		mods = append(mods, semtok.ModReadonly)
+		if isPackageLevel(obj) {
+			mods = append(mods, semtok.ModStatic)
+			mods = appendExported(mods, obj)
+		}
 		return semtok.TokVariable, mods
 
 	case *types.Var:
 		switch obj.Kind() {
 		case types.PackageVar:
 			mods = append(mods, semtok.ModStatic)
-		case types.RecvVar, types.ParamVar:
+			mods = appendExported(mods, obj)
+		case types.RecvVar:
+			return semtok.TokParameter, append(mods, semtok.ModReceiver)
+		case types.ParamVar:
 			return semtok.TokParameter, mods
 		case types.FieldVar:
-			return semtok.TokProperty, mods
+			return semtok.TokProperty, appendExported(mods, obj)
+		case types.LocalVar:
+			if tv.isScoped(obj) {
+				mods = append(mods, semtok.ModScoped)
+			}
 		}
 		return semtok.TokVariable, mods
 
@@ -621,6 +637,46 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 	}
 
 	panic(obj)
+}
+
+func appendExported(mods []semtok.Modifier, obj types.Object) []semtok.Modifier {
+	if obj.Pkg() != nil && obj.Exported() {
+		mods = append(mods, semtok.ModExported)
+	}
+	return mods
+}
+
+func isPackageLevel(obj types.Object) bool {
+	return obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
+}
+
+// isScoped reports whether a local variable lives in a nested block rather than its function's own scope
+func (tv *tokenVisitor) isScoped(v *types.Var) bool {
+	if v.Parent() == nil {
+		return false
+	}
+	if tv.funcScopes == nil {
+		tv.funcScopes = make(map[*types.Scope]bool)
+		for n, s := range tv.info.Scopes {
+			if is[*ast.FuncType](n) {
+				tv.funcScopes[s] = true
+			}
+		}
+	}
+	return !tv.funcScopes[v.Parent()]
+}
+
+// refersToShadowing reports whether a use refers to a local variable or parameter whose declaration shadows another
+func refersToShadowing(obj types.Object) bool {
+	v, ok := obj.(*types.Var)
+	if !ok || v.Kind() == types.PackageVar || v.Kind() == types.FieldVar {
+		return false
+	}
+	if v.Parent() == nil || v.Parent().Parent() == nil {
+		return false
+	}
+	outer, _ := v.Parent().Parent().LookupParent(v.Name(), v.Pos())
+	return outer != nil
 }
 
 // appendTypeModifiers appends optional modifiers that describe the top-level
@@ -717,6 +773,10 @@ func (tv *tokenVisitor) ident(id *ast.Ident) {
 		obj  types.Object
 		ok   bool
 	)
+	if id.Name == "_" {
+		// the blank identifier keeps the editor's plain text color
+		return
+	}
 	if obj, _ = tv.info.Defs[id]; obj != nil {
 		// definition
 		mods = append(mods, semtok.ModDefinition)
@@ -733,7 +793,7 @@ func (tv *tokenVisitor) ident(id *ast.Ident) {
 		return
 	}
 
-	if tv.isShadowing(id) {
+	if tv.isShadowing(id) || (ok && refersToShadowing(obj)) {
 		mods = append(mods, semtok.ModShadowing)
 	}
 
@@ -920,37 +980,14 @@ func (tv *tokenVisitor) findKeyword(keyword string, start, end token.Pos) token.
 }
 
 func (tv *tokenVisitor) importSpec(spec *ast.ImportSpec) {
-	// a local package name or the last component of the Path
+	// a local name other than . or _ is a namespace; the path, quotes included, is always a string
 	if spec.Name != nil {
 		name := spec.Name.String()
 		if name != "_" && name != "." {
 			tv.token(spec.Name.Pos(), len(name), semtok.TokNamespace)
 		}
-		return // don't mark anything for . or _
 	}
-	importPath := metadata.UnquoteImportPath(spec)
-	if importPath == "" {
-		return
-	}
-	// Import strings are implementation defined. Try to match with parse information.
-	depID := tv.metadata.DepsByImpPath[importPath]
-	if depID == "" {
-		return
-	}
-	depMD := tv.metadataSource.Metadata(depID)
-	if depMD == nil {
-		// unexpected, but impact is that maybe some import is not colored
-		return
-	}
-	// Check whether the original literal contains the package's declared name.
-	j := strings.LastIndex(spec.Path.Value, string(depMD.Name))
-	if j < 0 {
-		// Package name does not match import path, so there is nothing to report.
-		return
-	}
-	// Report virtual declaration at the position of the substring.
-	start := spec.Path.Pos() + token.Pos(j)
-	tv.token(start, len(depMD.Name), semtok.TokNamespace)
+	tv.token(spec.Path.Pos(), len(spec.Path.Value), semtok.TokString)
 }
 
 // errorf logs an error and reports a bug.

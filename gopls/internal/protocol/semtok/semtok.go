@@ -122,6 +122,9 @@ const (
 	ModString    Modifier = "string"
 	ModStruct    Modifier = "struct"
 	ModShadowing Modifier = "shadowing" // shadowing definition
+	ModExported  Modifier = "exported"  // exported package-level symbol, field or method
+	ModReceiver  Modifier = "receiver"  // method receiver (TokParameter)
+	ModScoped    Modifier = "scoped"    // local variable declared in a nested block, not the function body
 )
 
 // Modifiers is a slice of modifiers gopls will return as its server capabilities.
@@ -145,6 +148,9 @@ var Modifiers = []Modifier{
 	ModString,
 	ModStruct,
 	ModShadowing,
+	ModExported,
+	ModReceiver,
+	ModScoped,
 }
 
 // Encode returns the LSP encoding of a sequence of tokens.

@@ -1572,7 +1572,7 @@ func (o *Options) setOne(name string, value any) (applied []CounterPath, _ error
 
 // EnabledSemanticTokenModifiers returns a map of modifiers to boolean.
 func (o *Options) EnabledSemanticTokenModifiers() map[semtok.Modifier]bool {
-	copy := make(map[semtok.Modifier]bool, len(o.SemanticMods))
+	copy := make(map[semtok.Modifier]bool, len(o.SemanticMods)+len(semtok.Modifiers))
 	// Enable the modifiers defined in client capabilities
 	for _, m := range o.SemanticMods {
 		if enabled, found := o.SemanticTokenModifiers[m]; found && !enabled {
@@ -1581,6 +1581,13 @@ func (o *Options) EnabledSemanticTokenModifiers() map[semtok.Modifier]bool {
 			continue
 		}
 		copy[semtok.Modifier(m)] = true
+	}
+	// send every legend modifier even when the client did not list it; clients decode them through the legend
+	for _, m := range semtok.Modifiers {
+		if enabled, found := o.SemanticTokenModifiers[string(m)]; found && !enabled {
+			continue
+		}
+		copy[m] = true
 	}
 	return copy
 }
