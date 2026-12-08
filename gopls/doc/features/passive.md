@@ -269,6 +269,14 @@ Each identifier that refers to a symbol that shadows an existing symbol
 from an outer scope is marked with a non-standard `"shadowing"` modifier.
 This modifier allows editors to provide visual hints for shadowing declarations.
 
+Each identifier that refers to an exported symbol is marked with a
+non-standard `"exported"` modifier. Following the
+[spec](https://go.dev/ref/spec#Exported_identifiers), these are
+capitalized package-level functions, types, constants and variables,
+and capitalized fields and methods. Editors match color rules against
+token types and modifiers, not identifier text, so this modifier lets a
+theme color exported and unexported symbols differently.
+
 Settings:
 - The [`semanticTokens`](../settings.md#semanticTokens) setting determines whether
   gopls responds to semantic token requests. This option allows users to disable

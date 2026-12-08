@@ -1,0 +1,64 @@
+This test tests the token modifier "exported", which requires adding it to the client capabilities.
+
+-- settings.json --
+{
+	"semanticTokens": true,
+	"analyses": {"unusedfunc": false}
+}
+-- capabilities.json --
+{
+	"textDocument": {
+		"semanticTokens": {
+			"tokenModifiers": ["definition", "defaultLibrary", "exported", "number", "readonly", "signature", "static", "struct"]
+		}
+	}
+}
+-- flags --
+-ignore_extra_diags
+-- go.mod --
+module example.com
+
+go 1.22
+-- a/a.go --
+package a
+
+import "fmt"
+
+func Fn() {} //@token("Fn", "function", "definition signature exported")
+
+func fn() {} //@token("fn", "function", "definition signature")
+
+type T struct { //@token("T", "type", "definition struct exported")
+	X int //@token("X", "property", "definition number exported")
+	y int //@token("y", "property", "definition number")
+}
+
+type rec struct{} //@token("rec", "type", "definition struct")
+
+func (T) M() {} //@token("M", "method", "definition signature exported")
+
+func (T) m() {} //@token("m", "method", "definition signature")
+
+const Num = 1 //@token("Num", "variable", "definition readonly number exported")
+
+const num = 1 //@token("num", "variable", "definition readonly number")
+
+var Val = 1 //@token("Val", "variable", "definition static number exported")
+
+var val = 1 //@token("val", "variable", "definition static number")
+
+func _[P any](X int) { //@token("P", "typeParameter", "definition"), token("X", "parameter", "definition number")
+	type L struct { //@token("L", "type", "definition struct")
+		F int //@token("F", "property", "definition number exported")
+	}
+	const K = 1 //@token("K", "variable", "definition readonly number")
+	Y := L{}.F  //@token("Y", "variable", "definition number"), token("F", "property", "number exported")
+	_ = Y
+}
+
+func _() {
+	fmt.Println(Val) //@token("Println", "function", "signature exported"), token("Val", "variable", "static number exported")
+	_ = T{}.X        //@token("T", "type", "struct exported"), token("X", "property", "number exported")
+	var e error
+	_ = e.Error() //@token("Error", "method", "defaultLibrary signature")
+}

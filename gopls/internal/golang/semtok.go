@@ -599,6 +599,7 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 		return semtok.TokFunction, mods
 
 	case *types.Func:
+		mods = appendExported(mods, obj)
 		if obj.Signature().Recv() != nil {
 			return semtok.TokMethod, mods
 		} else {
@@ -609,20 +610,27 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 		if is[*types.TypeParam](types.Unalias(obj.Type())) {
 			return semtok.TokTypeParam, mods
 		}
+		if isPackageLevel(obj) {
+			mods = appendExported(mods, obj)
+		}
 		return semtok.TokType, mods
 
 	case *types.Const:
 		mods = append(mods, semtok.ModReadonly)
+		if isPackageLevel(obj) {
+			mods = appendExported(mods, obj)
+		}
 		return semtok.TokVariable, mods
 
 	case *types.Var:
 		switch obj.Kind() {
 		case types.PackageVar:
 			mods = append(mods, semtok.ModStatic)
+			mods = appendExported(mods, obj)
 		case types.RecvVar, types.ParamVar:
 			return semtok.TokParameter, mods
 		case types.FieldVar:
-			return semtok.TokProperty, mods
+			return semtok.TokProperty, appendExported(mods, obj)
 		}
 		return semtok.TokVariable, mods
 
@@ -635,6 +643,19 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 	}
 
 	panic(obj)
+}
+
+// appendExported adds the exported modifier; only package-level objects, fields and methods can be exported.
+func appendExported(mods []semtok.Modifier, obj types.Object) []semtok.Modifier {
+	if obj.Pkg() != nil && obj.Exported() {
+		mods = append(mods, semtok.ModExported)
+	}
+	return mods
+}
+
+// isPackageLevel reports whether obj is declared in its package's scope.
+func isPackageLevel(obj types.Object) bool {
+	return obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
 }
 
 // appendTypeModifiers appends optional modifiers that describe the top-level
