@@ -666,16 +666,12 @@ func (tv *tokenVisitor) isScoped(v *types.Var) bool {
 	return !tv.funcScopes[v.Parent()]
 }
 
-// refersToShadowing reports whether a use refers to a local variable or parameter whose declaration shadows another
-func refersToShadowing(obj types.Object) bool {
-	v, ok := obj.(*types.Var)
-	if !ok || v.Kind() == types.PackageVar || v.Kind() == types.FieldVar {
+// isShadowingSymbol reports whether obj shadows a declaration of the same name from an enclosing scope
+func isShadowingSymbol(obj types.Object) bool {
+	if obj.Parent() == nil || obj.Parent().Parent() == nil {
 		return false
 	}
-	if v.Parent() == nil || v.Parent().Parent() == nil {
-		return false
-	}
-	outer, _ := v.Parent().Parent().LookupParent(v.Name(), v.Pos())
+	outer, _ := obj.Parent().Parent().LookupParent(obj.Name(), obj.Pos())
 	return outer != nil
 }
 
@@ -793,7 +789,7 @@ func (tv *tokenVisitor) ident(id *ast.Ident) {
 		return
 	}
 
-	if tv.isShadowing(id) || (ok && refersToShadowing(obj)) {
+	if tv.isShadowing(id) || (ok && isShadowingSymbol(obj)) {
 		mods = append(mods, semtok.ModShadowing)
 	}
 
