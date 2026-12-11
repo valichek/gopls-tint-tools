@@ -34,6 +34,7 @@ import (
 	"golang.org/x/tools/internal/astutil"
 	"golang.org/x/tools/internal/event"
 	"golang.org/x/tools/internal/fmtstr"
+	"golang.org/x/tools/internal/typesinternal"
 )
 
 // semDebug enables comprehensive logging of decisions
@@ -597,14 +598,14 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 		if is[*types.TypeParam](types.Unalias(obj.Type())) {
 			return semtok.TokTypeParam, mods
 		}
-		if isPackageLevel(obj) {
+		if typesinternal.IsPackageLevel(obj) {
 			mods = appendExported(mods, obj)
 		}
 		return semtok.TokType, mods
 
 	case *types.Const:
 		mods = append(mods, semtok.ModReadonly)
-		if isPackageLevel(obj) {
+		if typesinternal.IsPackageLevel(obj) {
 			mods = append(mods, semtok.ModStatic)
 			mods = appendExported(mods, obj)
 		}
@@ -622,8 +623,8 @@ func (tv *tokenVisitor) appendObjectModifiers(mods []semtok.Modifier, obj types.
 		case types.FieldVar:
 			return semtok.TokProperty, appendExported(mods, obj)
 		case types.LocalVar:
-			if tv.isScoped(obj) {
-				mods = append(mods, semtok.ModScoped)
+			if tv.isBlockLocal(obj) {
+				mods = append(mods, semtok.ModBlockLocal)
 			}
 		}
 		return semtok.TokVariable, mods
@@ -646,12 +647,8 @@ func appendExported(mods []semtok.Modifier, obj types.Object) []semtok.Modifier 
 	return mods
 }
 
-func isPackageLevel(obj types.Object) bool {
-	return obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
-}
-
-// isScoped reports whether a local variable lives in a nested block rather than its function's own scope
-func (tv *tokenVisitor) isScoped(v *types.Var) bool {
+// isBlockLocal reports whether a local variable lives in a nested block rather than its function's own scope
+func (tv *tokenVisitor) isBlockLocal(v *types.Var) bool {
 	if v.Parent() == nil {
 		return false
 	}
@@ -664,15 +661,6 @@ func (tv *tokenVisitor) isScoped(v *types.Var) bool {
 		}
 	}
 	return !tv.funcScopes[v.Parent()]
-}
-
-// isShadowingSymbol reports whether obj shadows a declaration of the same name from an enclosing scope
-func isShadowingSymbol(obj types.Object) bool {
-	if obj.Parent() == nil || obj.Parent().Parent() == nil {
-		return false
-	}
-	outer, _ := obj.Parent().Parent().LookupParent(obj.Name(), obj.Pos())
-	return outer != nil
 }
 
 // appendTypeModifiers appends optional modifiers that describe the top-level
@@ -719,29 +707,25 @@ func appendTypeModifiers(mods []semtok.Modifier, t types.Type) []semtok.Modifier
 	return mods
 }
 
-// isShadowing reports whether id is shadowing some other definiton from outer scopes.
+// isShadowing reports whether id declares or refers to a symbol that shadows another from outer scopes.
 func (tv *tokenVisitor) isShadowing(id *ast.Ident) bool {
 	if obj, ok := tv.info.Defs[id]; obj != nil {
-		// obj.Parent.Parent is the surrounding scope. If we can find another declaration
-		// starting from there id is a shadowing identifier.
-		if obj.Parent() != nil && obj.Parent().Parent() != nil {
-			if s, _ := obj.Parent().Parent().LookupParent(id.Name, id.Pos()); s != nil {
-				for i, n := range slices.Backward(tv.stack) {
-					// A FuncType may be the signature of a Func{Decl,Lit} or just a func type.
-					// Any object declared within a FuncType must be a TypeParam, Param, or Result.
-					// The only reference to such an object can be within a function body.
-					// Since a func type has no function body, there can be no references to the
-					// object, and shadowing is irrelevant. So omit the modifier in that case.
-					if is[*ast.FuncType](n) {
-						switch tv.stack[i-1].(type) {
-						case *ast.FuncDecl, *ast.FuncLit:
-							return true // parameter of function with body
-						}
-						return false // parameter in a func type
+		if shadows(obj) {
+			for i, n := range slices.Backward(tv.stack) {
+				// A FuncType may be the signature of a Func{Decl,Lit} or just a func type.
+				// Any object declared within a FuncType must be a TypeParam, Param, or Result.
+				// The only reference to such an object can be within a function body.
+				// Since a func type has no function body, there can be no references to the
+				// object, and shadowing is irrelevant. So omit the modifier in that case.
+				if is[*ast.FuncType](n) {
+					switch tv.stack[i-1].(type) {
+					case *ast.FuncDecl, *ast.FuncLit:
+						return true // parameter of function with body
 					}
+					return false // parameter in a func type
 				}
-				return true
 			}
+			return true
 		}
 	} else if ok {
 		// Find the scope of the symbolic variable of the type-switch header.
@@ -758,8 +742,21 @@ func (tv *tokenVisitor) isShadowing(id *ast.Ident) bool {
 				}
 			}
 		}
+	} else if use := tv.info.Uses[id]; use != nil {
+		// a use is marked too: clients tell it from the declaration by the absence of definition
+		return shadows(use)
 	}
 	return false
+}
+
+// shadows reports whether obj shadows a declaration of the same name from an enclosing scope.
+func shadows(obj types.Object) bool {
+	// obj.Parent().Parent() is the surrounding scope: a declaration found from there is shadowed by obj
+	if obj.Parent() == nil || obj.Parent().Parent() == nil {
+		return false
+	}
+	s, _ := obj.Parent().Parent().LookupParent(obj.Name(), obj.Pos())
+	return s != nil
 }
 
 func (tv *tokenVisitor) ident(id *ast.Ident) {
@@ -789,7 +786,7 @@ func (tv *tokenVisitor) ident(id *ast.Ident) {
 		return
 	}
 
-	if tv.isShadowing(id) || (ok && isShadowingSymbol(obj)) {
+	if tv.isShadowing(id) {
 		mods = append(mods, semtok.ModShadowing)
 	}
 
